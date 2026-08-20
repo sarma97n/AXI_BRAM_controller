@@ -14,9 +14,14 @@ module axi_bram_ctrl #(
     input S_AXI_AWVALID,
     output reg S_AXI_AWREADY,
 
+    input [7:0] S_AXI_AWLEN,
+    input [2:0] S_AXI_AWSIZE,
+    input [1:0] S_AXI_AWBURST,
+
     //WRITE DATA CHANNEL SIGNALS
     input [DATA_WIDTH - 1 : 0] S_AXI_WDATA,
     input [DATA_WIDTH / 8 - 1 : 0] S_AXI_WSTRB,
+    input S_AXI_WLAST,
     input S_AXI_WVALID,
     output reg S_AXI_WREADY,
 
@@ -28,7 +33,11 @@ module axi_bram_ctrl #(
     //READ ADDRESS CHANNEL SIGNALS
     input [ADDR_WIDTH - 1 : 0] S_AXI_ARADDR,
     input S_AXI_ARVALID,
-    output S_AXI_ARREADY,
+    output reg S_AXI_ARREADY,
+
+    input [7:0] S_AXI_ARLEN,
+    input [2:0] S_AXI_ARSIZE,
+    input [1:0] S_AXI_ARBURST,
 
     //READ DATA CHANNEL SIGNALS
     output reg [DATA_WIDTH - 1 : 0] S_AXI_RDATA,
@@ -68,14 +77,21 @@ reg [1:0] wr_state;
 reg [1:0] rd_state;
 
 //INTERNAL REGISTERS
-reg [ADDR_WIDTH - 1 : 0] awaddr_reg;
-reg [ADDR_WIDTH - 1 : 0] araddr_reg;
+reg [MEM_ADDR_BITS - 1 : 0] awaddr_reg;
+
 reg [DATA_WIDTH - 1 : 0] wdata_reg;
 reg [DATA_WIDTH / 8 - 1 : 0] wstrb_reg;
 
 //INTERNAL SIGNALS TO INDICATE HANDSHAKE STATUS
 reg aw_received;
 reg w_received;
+
+//INTERNAL REGISTERS FOR BURST OPERATION
+reg [7:0] awlen_reg;
+reg [2:0] awsize_reg;
+reg [1:0] awburst_reg;
+
+reg [7:0] wr_beat_count;
 
 //WRITE STATES
 always @(posedge ACLK) begin
@@ -109,8 +125,12 @@ always @(posedge ACLK) begin
                 S_AXI_BVALID <= 1'b0;
 
                 if (S_AXI_AWVALID && S_AXI_AWREADY) begin
-                    awaddr_reg  <= S_AXI_AWADDR [ADDR_WIDTH + 1 : 2];
+                    awaddr_reg  <= S_AXI_AWADDR [MEM_ADDR_BITS + 1 : 2];
                     aw_received <= 1'b1;
+
+                    awlen_reg <= S_AXI_AWLEN;
+                    awsize_reg <= S_AXI_AWSIZE;
+                    awburst_reg <= S_AXI_AWBURST;
                 end
 
                 if (S_AXI_WVALID && S_AXI_WREADY) begin
@@ -137,7 +157,7 @@ always @(posedge ACLK) begin
                 S_AXI_WREADY  <= !w_received;
 
                 if (!aw_received && S_AXI_AWVALID && S_AXI_AWREADY) begin
-                    awaddr_reg  <= S_AXI_AWADDR [ADDR_WIDTH + 1 : 2];
+                    awaddr_reg  <= S_AXI_AWADDR [MEM_ADDR_BITS + 1 : 2];
                     aw_received <= 1'b1;
                 end
 
@@ -185,6 +205,56 @@ always @(posedge ACLK) begin
                 wr_state <= WR_IDLE;
             end
             
+        endcase
+    end
+end
+
+//READ STATES
+always @(posedge ACLK) begin
+    if (!ARESETn) begin
+        rd_state <= RD_IDLE;
+        
+        S_AXI_ARREADY <= 1'b0;
+        S_AXI_RVALID  <= 1'b0;
+        S_AXI_RRESP   <= 2'b00;
+        S_AXI_RDATA   <= '0;
+
+        bram_en_b   <= 1'b0;
+        bram_addr_b <= '0;
+    end
+
+    else begin
+        bram_en_b <= 1'b0;
+
+        case(rd_state)
+            RD_IDLE : begin
+                S_AXI_ARREADY <= 1'b1;
+
+                if (S_AXI_ARVALID && S_AXI_ARREADY) begin
+                    bram_addr_b <= S_AXI_ARADDR [MEM_ADDR_BITS + 1 : 2];
+                    bram_en_b   <= 1'b1;
+
+                    rd_state <= RD_DATA;
+                end
+            end
+
+            RD_DATA : begin
+                S_AXI_ARREADY <= 1'b0;
+
+                S_AXI_RDATA  <= bram_rddata_b;
+                S_AXI_RRESP  <= 2'b00;
+                S_AXI_RVALID <= 1'b1;
+
+                if (S_AXI_RVALID && S_AXI_RREADY) begin
+                    S_AXI_RVALID <= 1'b0;
+                    rd_state     <= RD_IDLE;
+                end
+            end
+
+            default : begin
+                rd_state <= RD_IDLE;
+            end
+
         endcase
     end
 end
