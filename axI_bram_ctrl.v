@@ -97,7 +97,6 @@ reg [1:0] awburst_reg;
 reg [7:0] wr_beat_count;
 reg [7:0] wr_bytes_per_beat;
 
-
 reg [ADDR_WIDTH - 1 : 0] wr_wrap_mask;
 reg [ADDR_WIDTH - 1 : 0] wr_wrap_base;
 
@@ -115,14 +114,53 @@ reg [1:0] arburst_reg;
 reg [7:0] r_beat_count;
 reg [7:0] r_bytes_per_beat;
 
-reg [ADDR_WIDTH - 1 : 0] r_burst_size_bytes;
-
 reg [ADDR_WIDTH - 1 : 0] r_wrap_mask;
 reg [ADDR_WIDTH - 1 : 0] r_wrap_base;
 
 reg rlast_reg;
 
 assign r_bytes_per_beat = 8'd1 << arsize_reg;
+
+//INTERNAL REGISTERS FOR ERRROR HANDLING (DECERR)
+reg wr_decerr;
+reg rd_decerr;
+
+wire wr_addr_decerr;
+wire rd_addr_decerr;
+
+assign wr_addr_decerr = (S_AXI_AWADDR < BASE_ADDR) || ((S_AXI_AWADDR + ((S_AXI_AWLEN + 1) << S_AXI_AWSIZE) - 1) >= (BASE_ADDR + MEM_BYTES));
+assign rd_addr_decerr = (S_AXI_ARADDR < BASE_ADDR) || ((S_AXI_ARADDR + ((S_AXI_ARLEN + 1) << S_AXI_ARSIZE) - 1) >= (BASE_ADDR + MEM_BYTES));
+
+reg [ADDR_WIDTH - 1 : 0] wr_addr;
+reg [ADDR_WIDTH - 1 : 0] rd_addr;
+
+assign wr_addr = wr_current_addr [11:2];
+assign rd_addr = r_current_addr [11:2];
+
+reg wr_wlast_err_latched;
+
+//INTERNAL REGISTERS FOR ERROR HANDLING (SLVERR)
+reg wr_size_err_latched;
+reg rd_size_err_latched;
+
+reg wr_align_err_latched;
+reg rd_align_err_latched;
+
+wire wr_size_err;
+wire rd_size_err;
+
+assign wr_size_err = (S_AXI_AWSIZE > MAX_SIZE);
+assign rd_size_err = (S_AXI_ARSIZE > MAX_SIZE);
+
+wire wr_align_err;
+wire rd_align_err;
+
+assign wr_align_err = (S_AXI_AWSIZE == 0) ? 1'b0 : |((S_AXI_AWADDR - BASE_ADDR)[S_AXI_AWSIZE - 1]);
+assign rd_align_err = (S_AXI_ARSIZE == 0) ? 1'B0 : |((S_AXI_ARADDR - BASE_ADDR)[S_AXI_ARSIZE - 1]);
+
+//PRIORITY FOR ERRORS
+wire wr_resp_decerr = wr_decerr;
+wire wr_resp_slverr = ~wr_decerr & wr_size_err_latched;
 
 //WRITE STATES
 always @(posedge ACLK) begin
@@ -165,9 +203,13 @@ always @(posedge ACLK) begin
                     wr_beat_count <= 8'd0;
 
                     //WRAP CALCULATIONS
-                    wr_burst_size_bytes <= (S_AXI_AWLEN + 1) << S_AXI_AWSIZE;
                     wr_wrap_mask <= ((S_AXI_AWLEN + 1) << S_AXI_AWSIZE) - 1;
                     wr_wrap_base <= S_AXI_AWADDR & ~(((S_AXI_AWLEN + 1) << S_AXI_AWSIZE) - 1);
+
+                    //ERROR CODE
+                    wr_decerr            <= wr_addr_decerr;
+                    wr_size_err_latched  <= wr_size_err;
+                    wr_align_err_latched <= wr_align_err;
                 end
 
                 if (S_AXI_WVALID && S_AXI_WREADY) begin
@@ -205,9 +247,14 @@ always @(posedge ACLK) begin
 
                     wr_beat_count <= 8'd0;
 
-                    wr_burst_size_bytes <= (S_AXI_ARLEN + 1) << s_axi_awsize;
+                    wr_burst_size_bytes <= (S_AXI_AWLEN + 1) << S_AXI_AWSIZE;
                     wr_wrap_mask        <= ((S_AXI_AWLEN + 1) << S_AXI_AWSIZE) - 1;
                     wr_wrap_base        <= S_AXI_AWADDR & ~(((S_AXI_AWLEN + 1) << S_AXI_AWSIZE) - 1);
+
+                    //ERROR CODE
+                    wr_decerr            <= wr_addr_decerr;
+                    wr_size_err_latched  <= wr_size_err;
+                    wr_align_err_latched <= wr_align_err;
                 end
 
                 if (!w_received && S_AXI_WVALID && S_AXI_WREADY) begin
@@ -234,11 +281,14 @@ always @(posedge ACLK) begin
 
                              
                 if (wr_beat_count == awlen_reg) begin
+                    if (!wlast_reg) wr_wlast_err_latched <= 1'b1;
+                    
                     S_AXI_BVALID <= 1'b1;
                     S_AXI_BRESP  <= 2'b00;
                    
                     wr_state     <= WR_RESP;
                 end
+
                 else begin
                     case (awburst_reg)
                          2'b00 : begin
@@ -277,6 +327,13 @@ always @(posedge ACLK) begin
 
                     wr_state <= WR_IDLE;
                 end
+
+                if (wr_decerr) 
+                    S_AXI_BRESP <= 2'b11;
+                else if (wr_size_err_latched || wr_align_err_latched) 
+                    S_AXI_BRESP <= 2'b10;
+                else 
+                    S_AXI_BRESP <= 2'b00;
             end
 
             default : begin
@@ -332,6 +389,11 @@ always @(posedge ACLK) begin
                     r_wrap_mask <= ((S_AXI_ARLEN + 1) << S_AXI_ARSIZE) - 1;
                     r_wrap_base <= (S_AXI_ARADDR - BASE_ADDR) & ~(((S_AXI_ARLEN + 1) << S_AXI_ARSIZE) - 1);
 
+                    //ERROR HANDLING
+                    rd_decerr            <= rd_addr_decerr;
+                    rd_size_err_latched  <= rd_size_err;
+                    rd_align_err_latched <= rd_align_err;
+
                     rd_state <= RD_READ;
                 end
             end
@@ -354,6 +416,13 @@ always @(posedge ACLK) begin
                     S_AXI_RLAST <= 1'b1;
                 else 
                     S_AXI_RLAST <= 1'b0;
+
+                if (rd_decerr)
+                    S_AXI_RRESP <= 2'b11;
+                else if (rd_size_err_latched || rd_align_err_latched)
+                    S_AXI_RRESP <= 2'b10;
+                else
+                    S_AXI_RRESP <= 2'b00;
 
                 if (S_AXI_RVALID && S_AXI_RREADY) begin
                     if (r_beat_count == arlen_reg) begin
