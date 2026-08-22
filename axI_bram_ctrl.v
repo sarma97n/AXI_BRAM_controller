@@ -158,6 +158,14 @@ wire rd_align_err;
 assign wr_align_err = (S_AXI_AWSIZE == 0) ? 1'b0 : |((S_AXI_AWADDR - BASE_ADDR)[S_AXI_AWSIZE - 1]);
 assign rd_align_err = (S_AXI_ARSIZE == 0) ? 1'B0 : |((S_AXI_ARADDR - BASE_ADDR)[S_AXI_ARSIZE - 1]);
 
+reg wr_burst_err_latched;
+reg rd_burst_err_latched;
+
+wire wr_burst_err;
+wire rd_burst_err;
+
+assign wr_burst_err = (S_AXI_AWBURST == 2'b11);
+assign rd_burst_err = (S_AXI_AWBURST == 2'b11);
 //PRIORITY FOR ERRORS
 wire wr_resp_decerr = wr_decerr;
 wire wr_resp_slverr = ~wr_decerr & wr_size_err_latched;
@@ -210,6 +218,7 @@ always @(posedge ACLK) begin
                     wr_decerr            <= wr_addr_decerr;
                     wr_size_err_latched  <= wr_size_err;
                     wr_align_err_latched <= wr_align_err;
+                    wr_burst_err_latched <= wr_burst_err;
                 end
 
                 if (S_AXI_WVALID && S_AXI_WREADY) begin
@@ -255,6 +264,7 @@ always @(posedge ACLK) begin
                     wr_decerr            <= wr_addr_decerr;
                     wr_size_err_latched  <= wr_size_err;
                     wr_align_err_latched <= wr_align_err;
+                    wr_burst_err_latched <= wr_burst_err;
                 end
 
                 if (!w_received && S_AXI_WVALID && S_AXI_WREADY) begin
@@ -290,6 +300,7 @@ always @(posedge ACLK) begin
                 end
 
                 else begin
+                    if (wlast_reg) wr_wlast_err_latched <= 1'b1
                     case (awburst_reg)
                          2'b00 : begin
                             wr_current_addr <= wr_current_addr;
@@ -330,7 +341,7 @@ always @(posedge ACLK) begin
 
                 if (wr_decerr) 
                     S_AXI_BRESP <= 2'b11;
-                else if (wr_size_err_latched || wr_align_err_latched) 
+                else if (wr_size_err_latched || wr_align_err_latched || wr_burst_err_latched || wr_wlast_err_latched) 
                     S_AXI_BRESP <= 2'b10;
                 else 
                     S_AXI_BRESP <= 2'b00;
@@ -393,6 +404,7 @@ always @(posedge ACLK) begin
                     rd_decerr            <= rd_addr_decerr;
                     rd_size_err_latched  <= rd_size_err;
                     rd_align_err_latched <= rd_align_err;
+                    rd_burst_err_latched <= rd_burst_err;
 
                     rd_state <= RD_READ;
                 end
@@ -419,7 +431,7 @@ always @(posedge ACLK) begin
 
                 if (rd_decerr)
                     S_AXI_RRESP <= 2'b11;
-                else if (rd_size_err_latched || rd_align_err_latched)
+                else if (rd_size_err_latched || rd_align_err_latched || rd_burst_err_latched)
                     S_AXI_RRESP <= 2'b10;
                 else
                     S_AXI_RRESP <= 2'b00;
